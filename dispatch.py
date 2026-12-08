@@ -32,19 +32,13 @@ def assign_incident(incident_id: str, request: Request):
     if incident is None:
         return JSONResponse(
             status_code=404,
-            content={
-                "error": "NOT_FOUND",
-                "message": "Incident not found"
-            }
+            content={"error": "NOT_FOUND"}
         )
 
     if incident["status"] != "open":
         return JSONResponse(
             status_code=409,
-            content={
-                "error": "INVALID_STATE",
-                "message": "Incident cannot be assigned"
-            }
+            content={"error": "INVALID_STATE"}
         )
 
     required_type = UNIT_TYPES[incident["type"]]
@@ -58,10 +52,7 @@ def assign_incident(incident_id: str, request: Request):
     if not candidates:
         return JSONResponse(
             status_code=409,
-            content={
-                "error": "NO_UNIT_AVAILABLE",
-                "message": "No available unit"
-            }
+            content={"error": "NO_UNIT_AVAILABLE"}
         )
 
     candidates.sort(key=lambda u: (
@@ -74,7 +65,6 @@ def assign_incident(incident_id: str, request: Request):
 
     incident["status"] = "assigned"
     incident["assigned_unit"] = unit["id"]
-
     unit["status"] = "busy"
 
     return {
@@ -98,19 +88,13 @@ def resolve_incident(incident_id: str, request: Request):
     if incident is None:
         return JSONResponse(
             status_code=404,
-            content={
-                "error": "NOT_FOUND",
-                "message": "Incident not found"
-            }
+            content={"error": "NOT_FOUND"}
         )
 
     if incident["status"] != "assigned":
         return JSONResponse(
             status_code=409,
-            content={
-                "error": "INVALID_STATE",
-                "message": "Incident is not assigned"
-            }
+            content={"error": "INVALID_STATE"}
         )
 
     unit = units.get(incident["assigned_unit"])
@@ -118,10 +102,7 @@ def resolve_incident(incident_id: str, request: Request):
     if unit is None:
         return JSONResponse(
             status_code=409,
-            content={
-                "error": "INVALID_STATE",
-                "message": "Assigned unit not found"
-            }
+            content={"error": "INVALID_STATE"}
         )
 
     incident["status"] = "resolved"
