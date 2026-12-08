@@ -1,15 +1,16 @@
 
-from fastapi import FastAPI, Body
+from fastapi import FastAPI, Body, Query
 from fastapi.responses import JSONResponse
 from datetime import datetime
 import re
 
 from units import router as units_router
+from dispatch import router as dispatch_router
 
 
-# --------------------------------------------------
+# ==================================================
 # FASTAPI APPLICATION
-# --------------------------------------------------
+# ==================================================
 
 app = FastAPI(
     title="Byte City Dispatch Desk",
@@ -18,9 +19,9 @@ app = FastAPI(
 )
 
 
-# --------------------------------------------------
+# ==================================================
 # IN-MEMORY DATABASE
-# --------------------------------------------------
+# ==================================================
 
 incidents = {}
 units = {}
@@ -28,19 +29,33 @@ units = {}
 incident_counter = 0
 unit_counter = 0
 
-# Shared storage for units.py
+# Shared storage for all routers
+app.state.incidents = incidents
 app.state.units = units
 
 
-# --------------------------------------------------
+# ==================================================
 # CONSTANTS
-# --------------------------------------------------
+# ==================================================
 
 ALLOWED_TYPES = [
     "fire",
     "medical",
     "accident",
     "crime"
+]
+
+ALLOWED_STATUSES = [
+    "open",
+    "assigned",
+    "resolved"
+]
+
+ALLOWED_LEVELS = [
+    "CRITICAL",
+    "HIGH",
+    "MEDIUM",
+    "LOW"
 ]
 
 TYPE_BONUS = {
@@ -56,17 +71,10 @@ KEYWORDS = [
     "explosion"
 ]
 
-PRIORITY_LEVELS = {
-    "CRITICAL": (80, 100),
-    "HIGH": (60, 79),
-    "MEDIUM": (40, 59),
-    "LOW": (0, 39)
-}
 
-
-# --------------------------------------------------
+# ==================================================
 # HELPER FUNCTIONS
-# --------------------------------------------------
+# ==================================================
 
 def get_priority_score(
     incident_type,
@@ -134,9 +142,9 @@ def validation_error():
     )
 
 
-# --------------------------------------------------
+# ==================================================
 # HEALTH CHECK
-# --------------------------------------------------
+# ==================================================
 
 @app.get("/health")
 def health_check():
@@ -146,9 +154,9 @@ def health_check():
     }
 
 
-# --------------------------------------------------
-# RESET
-# --------------------------------------------------
+# ==================================================
+# RESET ALL DATA
+# ==================================================
 
 @app.post("/reset")
 def reset_data():
@@ -166,9 +174,9 @@ def reset_data():
     }
 
 
-# --------------------------------------------------
+# ==================================================
 # CREATE INCIDENT
-# --------------------------------------------------
+# ==================================================
 
 @app.post("/incidents", status_code=201)
 def create_incident(data: dict = Body(...)):
@@ -200,7 +208,10 @@ def create_incident(data: dict = Body(...)):
     reported_at = data["reported_at"]
 
     # Type validation
-    if incident_type not in ALLOWED_TYPES:
+    if (
+        not isinstance(incident_type, str)
+        or incident_type not in ALLOWED_TYPES
+    ):
         return validation_error()
 
     # Severity validation
@@ -241,7 +252,7 @@ def create_incident(data: dict = Body(...)):
     if not is_valid_timestamp(reported_at):
         return validation_error()
 
-    # Generate priority
+    # Calculate priority
     priority_score = get_priority_score(
         incident_type,
         severity,
@@ -253,7 +264,7 @@ def create_incident(data: dict = Body(...)):
         priority_score
     )
 
-    # Generate ID
+    # Generate incident ID
     incident_counter += 1
 
     incident_id = f"INC-{incident_counter:04d}"
@@ -281,9 +292,9 @@ def create_incident(data: dict = Body(...)):
     )
 
 
-# --------------------------------------------------
+# ==================================================
 # GET INCIDENT BY ID
-# --------------------------------------------------
+# ==================================================
 
 @app.get("/incidents/{incident_id}")
 def get_incident(incident_id: str):
@@ -302,8 +313,103 @@ def get_incident(incident_id: str):
     return incident
 
 
-# --------------------------------------------------
-# INCLUDE UNIT ROUTER
-# --------------------------------------------------
+# ==================================================
+# GET INCIDENTS
+# FILTERING + SORTING + PAGINATION
+# ==================================================
+
+@app.get("/incidents")
+def get_incidents(
+    status: str = None,
+    type: str = None,
+    level: str = None,
+    district: str = None,
+    limit: int = Query(default=10, ge=1, le=50),
+    offset: int = Query(default=0, ge=0)
+):
+
+    # Validate filters
+    if status is not None and status not in ALLOWED_STATUSES:
+        return validation_error()
+
+    if type is not None and type not in ALLOWED_TYPES:
+        return validation_error()
+
+    if level is not None and level not in ALLOWED_LEVELS:
+        return validation_error()
+
+    if district is not None:
+
+        if not isinstance(district, str):
+            return validation_error()
+
+        if not 1 <= len(district.strip()) <= 50:
+            return validation_error()
+
+    # Get all incidents
+    result = list(incidents.values())
+
+    # Apply status filter
+    if status is not None:
+        result = [
+            item for item in result
+            if item["status"] == status
+        ]
+
+    # Apply type filter
+    if type is not None:
+        result = [
+            item for item in result
+            if item["type"] == type
+        ]
+
+    # Apply priority level filter
+    if level is not None:
+        result = [
+            item for item in result
+            if item["priority_level"] == level
+        ]
+
+    # Apply district filter
+    if district is not None:
+        result = [
+            item for item in result
+            if item["district"].casefold()
+            == district.strip().casefold()
+        ]
+
+    # Sort by:
+    # 1. Priority score descending
+    # 2. Reported time ascending
+    # 3. Incident ID ascending
+
+    result.sort(
+        key=lambda item: (
+            -item["priority_score"],
+            item["reported_at"],
+            item["id"]
+        )
+    )
+
+    # Total before pagination
+    total = len(result)
+
+    # Pagination
+    paginated_result = result[
+        offset:offset + limit
+    ]
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": paginated_result
+    }
+
+
+# ==================================================
+# INCLUDE ROUTERS
+# ==================================================
 
 app.include_router(units_router)
+app.include_router(dispatch_router)
