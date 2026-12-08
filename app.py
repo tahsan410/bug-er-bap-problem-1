@@ -4,10 +4,12 @@ from fastapi.responses import JSONResponse
 from datetime import datetime
 import re
 
+from units import router as units_router
 
-# ==========================================
-# APPLICATION SETUP
-# ==========================================
+
+# --------------------------------------------------
+# FASTAPI APPLICATION
+# --------------------------------------------------
 
 app = FastAPI(
     title="Byte City Dispatch Desk",
@@ -16,9 +18,9 @@ app = FastAPI(
 )
 
 
-# ==========================================
+# --------------------------------------------------
 # IN-MEMORY DATABASE
-# ==========================================
+# --------------------------------------------------
 
 incidents = {}
 units = {}
@@ -26,12 +28,20 @@ units = {}
 incident_counter = 0
 unit_counter = 0
 
+# Shared storage for units.py
+app.state.units = units
 
-# ==========================================
-# INCIDENT CONFIGURATION
-# ==========================================
 
-INCIDENT_TYPES = ["fire", "medical", "accident", "crime"]
+# --------------------------------------------------
+# CONSTANTS
+# --------------------------------------------------
+
+ALLOWED_TYPES = [
+    "fire",
+    "medical",
+    "accident",
+    "crime"
+]
 
 TYPE_BONUS = {
     "medical": 10,
@@ -40,63 +50,61 @@ TYPE_BONUS = {
     "crime": 0
 }
 
-KEYWORDS = ["child", "trapped", "explosion"]
+KEYWORDS = [
+    "child",
+    "trapped",
+    "explosion"
+]
+
+PRIORITY_LEVELS = {
+    "CRITICAL": (80, 100),
+    "HIGH": (60, 79),
+    "MEDIUM": (40, 59),
+    "LOW": (0, 39)
+}
 
 
-# ==========================================
-# BASIC ENDPOINTS
-# ==========================================
+# --------------------------------------------------
+# HELPER FUNCTIONS
+# --------------------------------------------------
 
-@app.get("/health")
-def health_check():
-    return {"status": "ok"}
+def get_priority_score(
+    incident_type,
+    severity,
+    people_affected,
+    description
+):
+    score = severity * 20
 
+    score += min(people_affected, 10) * 2
 
-@app.post("/reset")
-def reset_data():
-    global incident_counter, unit_counter
+    score += TYPE_BONUS[incident_type]
 
-    incidents.clear()
-    units.clear()
-
-    incident_counter = 0
-    unit_counter = 0
-
-    return {"status": "reset"}
-
-
-# ==========================================
-# INCIDENT HELPER FUNCTIONS
-# ==========================================
-
-def calculate_priority(data):
-    score = data["severity"] * 20
-
-    score += min(data["people_affected"], 10) * 2
-
-    score += TYPE_BONUS[data["type"]]
-
-    description = data["description"].lower()
+    description_lower = description.lower()
 
     for keyword in KEYWORDS:
-        if keyword in description:
+        if keyword in description_lower:
             score += 5
 
     return min(score, 100)
 
 
 def get_priority_level(score):
+
     if score >= 80:
         return "CRITICAL"
+
     elif score >= 60:
         return "HIGH"
+
     elif score >= 40:
         return "MEDIUM"
-    else:
-        return "LOW"
+
+    return "LOW"
 
 
 def is_valid_timestamp(value):
+
     if not isinstance(value, str):
         return False
 
@@ -106,122 +114,196 @@ def is_valid_timestamp(value):
         return False
 
     try:
-        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+        datetime.strptime(
+            value,
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
         return True
+
     except ValueError:
         return False
 
 
-def validate_incident(data):
-    if not isinstance(data, dict):
-        return False
+def validation_error():
 
-    incident_type = data.get("type")
-    severity = data.get("severity")
-    district = data.get("district")
-    people = data.get("people_affected")
-    description = data.get("description")
-    reported_at = data.get("reported_at")
-
-    if not isinstance(incident_type, str):
-        return False
-
-    if incident_type not in INCIDENT_TYPES:
-        return False
-
-    if type(severity) is not int or not 1 <= severity <= 5:
-        return False
-
-    if type(people) is not int or not 0 <= people <= 10000:
-        return False
-
-    if not isinstance(district, str):
-        return False
-
-    if not 1 <= len(district.strip()) <= 50:
-        return False
-
-    if not isinstance(description, str):
-        return False
-
-    if not 1 <= len(description.strip()) <= 500:
-        return False
-
-    if not is_valid_timestamp(reported_at):
-        return False
-
-    return True
+    return JSONResponse(
+        status_code=400,
+        content={
+            "error": "VALIDATION_ERROR"
+        }
+    )
 
 
-# ==========================================
+# --------------------------------------------------
+# HEALTH CHECK
+# --------------------------------------------------
+
+@app.get("/health")
+def health_check():
+
+    return {
+        "status": "ok"
+    }
+
+
+# --------------------------------------------------
+# RESET
+# --------------------------------------------------
+
+@app.post("/reset")
+def reset_data():
+
+    global incident_counter, unit_counter
+
+    incidents.clear()
+    units.clear()
+
+    incident_counter = 0
+    unit_counter = 0
+
+    return {
+        "status": "reset"
+    }
+
+
+# --------------------------------------------------
 # CREATE INCIDENT
-# ==========================================
+# --------------------------------------------------
 
 @app.post("/incidents", status_code=201)
 def create_incident(data: dict = Body(...)):
+
     global incident_counter
 
-    # Validate request data
-    if not validate_incident(data):
-        return JSONResponse(
-            status_code=400,
-            content={"error": "VALIDATION_ERROR"}
-        )
+    if not isinstance(data, dict):
+        return validation_error()
 
-    # Clean text fields
-    district = data["district"].strip()
-    description = data["description"].strip()
+    required_fields = [
+        "type",
+        "severity",
+        "district",
+        "people_affected",
+        "description",
+        "reported_at"
+    ]
 
-    # Generate unique incident ID
+    for field in required_fields:
+
+        if field not in data:
+            return validation_error()
+
+    incident_type = data["type"]
+    severity = data["severity"]
+    district = data["district"]
+    people_affected = data["people_affected"]
+    description = data["description"]
+    reported_at = data["reported_at"]
+
+    # Type validation
+    if incident_type not in ALLOWED_TYPES:
+        return validation_error()
+
+    # Severity validation
+    if (
+        isinstance(severity, bool)
+        or not isinstance(severity, int)
+        or not 1 <= severity <= 5
+    ):
+        return validation_error()
+
+    # People affected validation
+    if (
+        isinstance(people_affected, bool)
+        or not isinstance(people_affected, int)
+        or not 0 <= people_affected <= 10000
+    ):
+        return validation_error()
+
+    # District validation
+    if not isinstance(district, str):
+        return validation_error()
+
+    district = district.strip()
+
+    if not 1 <= len(district) <= 50:
+        return validation_error()
+
+    # Description validation
+    if not isinstance(description, str):
+        return validation_error()
+
+    description = description.strip()
+
+    if not 1 <= len(description) <= 500:
+        return validation_error()
+
+    # Timestamp validation
+    if not is_valid_timestamp(reported_at):
+        return validation_error()
+
+    # Generate priority
+    priority_score = get_priority_score(
+        incident_type,
+        severity,
+        people_affected,
+        description
+    )
+
+    priority_level = get_priority_level(
+        priority_score
+    )
+
+    # Generate ID
     incident_counter += 1
+
     incident_id = f"INC-{incident_counter:04d}"
 
-    # Prepare cleaned data for priority calculation
-    clean_data = {
-        "type": data["type"],
-        "severity": data["severity"],
-        "people_affected": data["people_affected"],
-        "description": description
-    }
-
-    # Calculate priority
-    priority_score = calculate_priority(clean_data)
-    priority_level = get_priority_level(priority_score)
-
     # Create incident
-    incident = {
+    new_incident = {
         "id": incident_id,
-        "type": data["type"],
-        "severity": data["severity"],
+        "type": incident_type,
+        "severity": severity,
         "district": district,
-        "people_affected": data["people_affected"],
+        "people_affected": people_affected,
         "description": description,
-        "reported_at": data["reported_at"],
+        "reported_at": reported_at,
         "priority_score": priority_score,
         "priority_level": priority_level,
         "status": "open",
         "assigned_unit": None
     }
 
-    # Store incident
-    incidents[incident_id] = incident
+    incidents[incident_id] = new_incident
 
-    return incident
+    return JSONResponse(
+        status_code=201,
+        content=new_incident
+    )
 
 
-# ==========================================
-# GET SINGLE INCIDENT
-# ==========================================
+# --------------------------------------------------
+# GET INCIDENT BY ID
+# --------------------------------------------------
 
 @app.get("/incidents/{incident_id}")
 def get_incident(incident_id: str):
 
-    # Check if incident exists
-    if incident_id not in incidents:
+    incident = incidents.get(incident_id)
+
+    if incident is None:
+
         return JSONResponse(
             status_code=404,
-            content={"error": "NOT_FOUND"}
+            content={
+                "error": "NOT_FOUND"
+            }
         )
 
-    # Return requested incident
-    return incidents[incident_id]
+    return incident
+
+
+# --------------------------------------------------
+# INCLUDE UNIT ROUTER
+# --------------------------------------------------
+
+app.include_router(units_router)
